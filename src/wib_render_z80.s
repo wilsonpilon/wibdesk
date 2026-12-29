@@ -163,67 +163,80 @@ _wib_col_loop:
 
     ; Atalho rápido para scanline vazia (espaços e respiros verticais)
     or a
-    jr z, 50$
+    jr z, _wib_blank_glyph
 
     ; --- Par 1: bits 7 e 6 ---
     add a, a                ; Bit 7 -> Carry
-    jr c, 11$
+    jr c, _wib_pair1_bit7
     add a, a                ; Bit 6 -> Carry
-    jr c, 12$
+    jr c, _wib_pair1_01
     out (c), b              ; 00: bg|bg
-    jr 20$12$:
+    jr _wib_pair1_done
+_wib_pair1_01:
     out (c), h              ; 01: bg|fg
-    jr 20$11$:
+    jr _wib_pair1_done
+_wib_pair1_bit7:
     add a, a                ; Bit 6 -> Carry
-    jr c, 13$
+    jr c, _wib_pair1_11
     out (c), d              ; 10: fg|bg
-    jr 20$13$:
+    jr _wib_pair1_done
+_wib_pair1_11:
     out (c), e              ; 11: fg|fg
 
     ; --- Par 2: bits 5 e 4 ---
-20$:
+_wib_pair1_done:
     add a, a                ; Bit 5 -> Carry
-    jr c, 21$
+    jr c, _wib_pair2_bit5
     add a, a                ; Bit 4 -> Carry
-    jr c, 22$
+    jr c, _wib_pair2_01
     out (c), b              ; 00: bg|bg
-    jr 30$22$:
+    jr _wib_pair2_done
+_wib_pair2_01:
     out (c), h              ; 01: bg|fg
-    jr 30$21$:
+    jr _wib_pair2_done
+_wib_pair2_bit5:
     add a, a                ; Bit 4 -> Carry
-    jr c, 23$
+    jr c, _wib_pair2_11
     out (c), d              ; 10: fg|bg
-    jr 30$23$:
+    jr _wib_pair2_done
+_wib_pair2_11:
     out (c), e              ; 11: fg|fg
 
     ; --- Par 3: bits 3 e 2 ---
-30$:
+_wib_pair2_done:
     add a, a                ; Bit 3 -> Carry
-    jr c, 31$
+    jr c, _wib_pair3_bit3
     add a, a                ; Bit 2 -> Carry
-    jr c, 32$
+    jr c, _wib_pair3_01
     out (c), b              ; 00: bg|bg
-    jr 90$32$:
+    jr _wib_col_done
+_wib_pair3_01:
     out (c), h              ; 01: bg|fg
-    jr 90$31$:
+    jr _wib_col_done
+_wib_pair3_bit3:
     add a, a                ; Bit 2 -> Carry
-    jr c, 33$
+    jr c, _wib_pair3_11
     out (c), d              ; 10: fg|bg
-    jr 90$33$:
+    jr _wib_col_done
+_wib_pair3_11:
     out (c), e              ; 11: fg|fg
-    jr 90$
+    jr _wib_col_done
 
-    ; --- Fast-path: glifo 0x00 (respeita >= 32 T-states entre writes V9938) ---
-50$:
+    ; --- Fast-path: glifo 0x00 (32 T-states entre writes V9938) ---
+_wib_blank_glyph:
     out (c), b
-    jr 51$51$:
+    jr _wib_blank_second
+_wib_blank_second:
+    nop
     nop
     out (c), b
-    jr 52$52$:
+    jr _wib_blank_third
+_wib_blank_third:
+    nop
     nop
     out (c), b
 
-90$:
+_wib_col_done:
     exx                     ; Volta ao banco principal (HL, DE, B)
     djnz _wib_col_loop
 
