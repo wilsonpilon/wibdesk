@@ -1,0 +1,309 @@
+﻿// ____________________________
+// ██▀▀█▀▀██▀▀▀▀▀▀▀█▀▀█        │  ▄▄   ▄  
+// ██  ▀  █▄  ▀██▄ ▀ ▄█ ▄▀▀ █  │  ██▄  ▄  ██▀▄ 
+// █  █ █  ▀▀  ▄█  █  █ ▀▄█ █▄ │  ██▄▀ ██ ██ █ 
+// ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀────────┘
+//  by Guillaume "Aoineko" Blanchard (aoineko@free.fr)
+//  available on GitHub (https://github.com/aoineko-fr/MSXgl/tree/main/tools/MSXtk)
+//  under CC-BY-SA free license (https://creativecommons.org/licenses/by-sa/2.0/)
+//─────────────────────────────────────────────────────────────────────────────
+
+// std
+#include <stdlib.h>
+#include <stdio.h>
+#include <string>
+#include <ctime>
+#include <algorithm>
+#include <vector>
+#include <iostream>
+#include <fstream>
+#include <cstdarg>
+
+// MSXtk
+#include "MSXtk.h"
+
+//-----------------------------------------------------------------------------
+// DEFINES
+
+const char* VERSION = "1.5.1";
+
+// Data size enum
+enum DATA_SIZE
+{
+	DATA_SIZE_8B,		//< Bytes data
+	DATA_SIZE_16B,		//< Words data
+	DATA_SIZE_32B,		//< DWords data
+};
+
+// Data format enum
+enum DATA_FORMAT
+{
+	DATA_FORMAT_DEC,	//< Decimal number
+	DATA_FORMAT_HEXA,	//< Hexadecimal number (0xFF)
+	DATA_FORMAT_BIN,	//< Binary number (0b10101010)
+};
+
+// Address offset
+enum ADDR_OFFSET
+{
+	ADDR_NONE,			//< Don't display address offset
+	ADDR_DEC,			//< Display address offset in decimal format
+	ADDR_HEXA,			//< Display address offset in hexadecimal format
+};
+
+struct SkipData
+{
+	u32 From;
+	u32 Size;
+};
+
+//-----------------------------------------------------------------------------
+// VARIABLES
+
+// Settings
+std::string				g_InputFile;
+std::string				g_OutputFile;
+std::string				g_TableName;
+DATA_SIZE				g_Size = DATA_SIZE_8B;
+DATA_FORMAT				g_Format = DATA_FORMAT_HEXA;
+MSX::ExportTarget		g_Target = MSX::EXPORT_C;
+bool					g_AddStartAddr = false;
+u32						g_StartAddr = 0;
+i32						g_ValuePerLine = 16; // 0: not limit (only 1 line)
+std::vector<SkipData>	g_Skip;
+bool					g_ASCII = false; // Display ASCII code of each line (only for 8-bits data)
+bool					g_PT3 = false;
+bool					g_AddDefine = false;
+bool					g_AddSize = false;
+ADDR_OFFSET				g_Address = ADDR_NONE;
+bool					g_Decoration = true;
+bool					g_Date = true;
+MSX::ExporterConfig		g_ExportCfg; // Tables layout options (see MSX::GetExporterOptions)
+std::string				g_CopyFile;
+
+
+//-----------------------------------------------------------------------------
+
+// Read a little-endian value (missing bytes after the end of the file are read as 0)
+u32 ReadValue(const std::vector<u8>& data, u32 pos, u32 size)
+{
+	u32 value = 0;
+	for (u32 i = 0; i < size; i++)
+		if (pos + i < data.size())
+			value |= (u32)data[pos + i] << (8 * i);
+	return value;
+}
+
+// Export the binary file. Return false on error.
+bool Export(u32& total)
+{
+	// Read binary file
+	MSX::FileData input(g_InputFile);
+	if (!MSX::File::Load(input))
+		return false;
+	const std::vector<u8>& binData = input.Data;
+	u32 fileSize = (u32)binData.size();
+
+	// Exporter setup
+	MSX::ExporterConfig cfg = g_ExportCfg;
+	cfg.Target = g_Target;
+	switch (g_Format)
+	{
+	case DATA_FORMAT_DEC: cfg.Format = MSX::DATAFORMAT_Decimal; break;
+	case DATA_FORMAT_BIN: cfg.Format = MSX::DATAFORMAT_Binary;  break;
+	default:              cfg.Format = MSX::DATAFORMAT_Hexa;    break;
+	}
+	if (g_AddStartAddr)
+		cfg.Address = g_StartAddr;
+	cfg.TableDefine = g_AddDefine;
+	cfg.SizeDefine = g_AddSize;
+	MSX::Exporter exp(cfg);
+
+	// Header
+	if (g_Decoration)
+		exp.Header.Title = {
+			u8"██▀▀█▀▀██▀▀▀▀▀▀▀█▀▀█ ▄▄   ▄",
+			u8"██  ▀  █▄  ▀██▄ ▀ ▄█ ██▄  ▄  ██▀▄",
+			u8"█  █ █  ▀▀  ▄█  █  █ ██▄▀ ██ ██ █",
+			u8"▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀" };
+	exp.Header.Tool = "MSXbin";
+	exp.Header.Version = VERSION;
+	exp.Header.Date = g_Date;
+	exp.Header.CopyFile = g_CopyFile;
+	exp.Header.Params.push_back(MSX::Format("Source file: %s", g_InputFile.c_str()));
+	for (u32 i = 0; i < g_Skip.size(); i++)
+		exp.Header.Params.push_back(MSX::Format("Skip area: from=%u size=%u", g_Skip[i].From, g_Skip[i].Size));
+
+	if (g_PT3 && (fileSize < 100))
+		printf("Warning: File too small for a PT3 header (%u bytes)! PT3 information ignored.\n", fileSize);
+	else if (g_PT3)
+	{
+		// Read a PT3 header text (non-printable and non-ASCII characters are replaced by spaces)
+		auto pt3Text = [&binData](u32 pos, u32 len)
+		{
+			std::string str;
+			for (u32 i = 0; i < len; i++)
+			{
+				u8 c = binData[pos + i];
+				str += ((c >= 32) && (c < 127)) ? (c8)c : ' ';
+			}
+			return str;
+		};
+		exp.Header.Params.push_back("PT3 version: " + pt3Text(0, 14));
+		exp.Header.Params.push_back("PT3 module:  " + pt3Text(30, 32));
+		exp.Header.Params.push_back("PT3 author:  " + pt3Text(66, 32));
+		switch (binData[99])
+		{
+		case 0:		exp.Header.Params.push_back("PT3 freq:    (0) Pro Tracker");	break;
+		case 1:		exp.Header.Params.push_back("PT3 freq:    (1) Sound Tracker");	break;
+		case 2:		exp.Header.Params.push_back("PT3 freq:    (2) ASM/PSC");		break;
+		case 3:		exp.Header.Params.push_back("PT3 freq:    (3) RealSound");	break;
+		default:	exp.Header.Params.push_back(MSX::Format("PT3 freq:    (%i) Unknown", binData[99])); break;
+		};
+	}
+
+	u32 elemSize = (g_Size == DATA_SIZE_32B) ? 4 : (g_Size == DATA_SIZE_16B) ? 2 : 1;
+	exp.BeginTable(g_TableName, (u8)elemSize);
+
+	// Remove the skipped areas (at any position, even inside a 16/32-bits value)
+	std::vector<bool> skipped(fileSize, false);
+	for (u32 i = 0; i < g_Skip.size(); i++)
+	{
+		u64 end = std::min<u64>((u64)g_Skip[i].From + g_Skip[i].Size, fileSize);
+		for (u64 j = g_Skip[i].From; j < end; j++)
+			skipped[(u32)j] = true;
+	}
+	std::vector<u8> data;
+	data.reserve(fileSize);
+	for (u32 i = 0; i < fileSize; i++)
+		if (!skipped[i])
+			data.push_back(binData[i]);
+	u32 dataSize = (u32)data.size();
+
+	// Parse binary data
+	std::string ascii;
+	u32 count = 0;
+	total = 0;
+	u32 offset = 0;
+	bool bLine = false;
+	for (u32 bytes = 0; bytes < dataSize; bytes += elemSize)
+	{
+		if (!bLine)
+		{
+			exp.BeginLine();
+			bLine = true;
+		}
+		u32 value = ReadValue(data, bytes, elemSize);
+		exp.Add(value);
+		if (g_ASCII && (elemSize == 1))
+			ascii += ((value >= 32) && (value < 127)) ? (c8)value : ' ';
+		total += elemSize;
+		count++;
+
+		// End the line when it is full or at the end of the data (with -n 0, only one line)
+		if (((g_ValuePerLine > 0) && ((count % g_ValuePerLine) == 0)) || (bytes + elemSize >= dataSize))
+		{
+			std::string comment;
+			if (g_Address != ADDR_NONE)
+			{
+				comment = MSX::Format((g_Address == ADDR_HEXA) ? "%08X" : "%6u", offset);
+				offset = total;
+			}
+			if (g_ASCII && (elemSize == 1))
+				comment += (comment.empty() ? "" : " | ") + ascii;
+			exp.EndLine(comment);
+			ascii.clear();
+			bLine = false;
+		}
+	}
+	exp.EndTable();
+	exp.AddComment(MSX::Format("Total bytes: %d", total));
+
+	return exp.Export(g_OutputFile);
+}
+
+//const char* ARGV[] = { "", "testcases/pt3/Beg!nsum.pt3", "-n", "16", "-skip", "0", "100", "-ascii", "-ax" };
+//#define DEBUG_ARGS
+
+//-----------------------------------------------------------------------------
+// MAIN LOOP
+int main(int argc, const char* argv[])
+{
+#ifdef DEBUG_ARGS
+	argc = sizeof(ARGV) / sizeof(ARGV[0]); argv = ARGV;
+#endif
+
+	bool bCopyDefault = false;
+
+	MSX::CLI cli("MSXbin", VERSION, "Convert a binary file for use in MSX development");
+	cli.SetUsage("msxbin <inputfile> [options]");
+	cli.SetWidth(14);
+
+	cli.Add({
+		MSX::CLIGroup("Options:"),
+		MSX::CLIPositional("inputfile", "Input binary file", MSX::Bind(g_InputFile)),
+		{ "-o",      "output", "Filename of the output file (default: use input filename with .h/.asm extension)", MSX::Bind(g_OutputFile) },
+		{ "-t",      "name",   "Data table name (default: use input filename)", MSX::Bind(g_TableName) },
+		{ "-8b",     "",       "8-bits data size (default)",        MSX::Set(g_Size, DATA_SIZE_8B) },
+		{ "-16b",    "",       "16-bits data size",                 MSX::Set(g_Size, DATA_SIZE_16B) },
+		{ "-32b",    "",       "32-bits data size",                 MSX::Set(g_Size, DATA_SIZE_32B) },
+		{ "-dec",    "",       "Decimal data format",               MSX::Set(g_Format, DATA_FORMAT_DEC) },
+		{ "-hex",    "",       "Hexadecimal data format (default)", MSX::Set(g_Format, DATA_FORMAT_HEXA) },
+		{ "-bin",    "",       "Binary data format",                MSX::Set(g_Format, DATA_FORMAT_BIN) },
+		{ "-c",      "",       "C language data (default)",         MSX::Set(g_Target, MSX::EXPORT_C) },
+		{ "-asm",    "",       "Assembler language data",           MSX::Set(g_Target, MSX::EXPORT_Asm) },
+		{ "-n",      "X",      "Number of data per line (default: 16)\n(0: means only one line)", MSX::BindRange(g_ValuePerLine, 0, INT32_MAX) },
+		{ "-skip",   "F S",    "Skip binary data from 'F' address to a 'S' size\nCan be invoked multiple times to skip several sections", MSX::Call([](MSX::CLIArgs& a)
+			{
+				SkipData s;
+				a.ReadAll(s.From, s.Size);
+				g_Skip.push_back(s);
+			}) },
+		{ "-ascii",  "",       "Display ASCII code of each line (only for 8-bits data. default: false)", MSX::Flag(g_ASCII) },
+		{ "-ad",     "",       "Display decimal address offset of the first element of each line",     MSX::Set(g_Address, ADDR_DEC) },
+		{ "-ax",     "",       "Display hexadecimal address offset of the first element of each line", MSX::Set(g_Address, ADDR_HEXA) },
+		{ "-pt3",    "",       "Extract PT3 header information and add it as comment (default: false)", MSX::Flag(g_PT3) },
+		{ "-at",     "X",      "Data starting address",                                                 MSX::Bind(g_StartAddr) + MSX::Flag(g_AddStartAddr) },
+		{ "-def",    "",       "Add define before data structure (only for C language. default: false)", MSX::Flag(g_AddDefine) },
+		{ "-size",   "",       "Add size define after data structure (only for C language. default: false)", MSX::Flag(g_AddSize) },
+		{ "-nodeco", "",       "Don't display header decoration (default: false)", MSX::Flag(g_Decoration, false) },
+		{ "-nodate", "",       "Don't display generation date (default: false)",   MSX::Flag(g_Date, false) },
+		{ "-copy",   "[file]", "Add copyright information from text file\n(default: use input filename with .txt extension)", MSX::Call([&bCopyDefault](MSX::CLIArgs& a)
+			{
+				if (a.HasValue())
+					g_CopyFile = a.Str();
+				else
+					bCopyDefault = true;
+			}) },
+		MSX::CLIReturnSize(),
+		MSX::CLIHelp(),
+	});
+	cli.Add(MSX::GetExporterOptions(g_ExportCfg));
+	cli.Add({ MSX::CLIIntegerHelp() });
+
+	if (!cli.Parse(argc, argv))
+		return cli.GetExitCode();
+
+	// Validate parameters
+	if (bCopyDefault)
+		g_CopyFile = MSX::RemoveExt(g_InputFile) + ".txt";
+	if (!g_CopyFile.empty() && !MSX::File::Exists(g_CopyFile))
+	{
+		printf("Error: Copyright file not found (%s)!\n", g_CopyFile.c_str());
+		return cli.Exit(false);
+	}
+	if (g_OutputFile.empty())
+	{
+		g_OutputFile = MSX::RemoveExt(g_InputFile);
+		g_OutputFile += std::string(".") + MSX::GetExportExtension(g_Target);
+	}
+	if (g_TableName.empty())
+		g_TableName = "g_" + MSX::RemoveExt(MSX::RemovePath(g_InputFile));
+	else if (isdigit((u8)g_TableName[0]))
+		g_TableName = "g_" + g_TableName;
+	g_TableName = MSX::Exporter::MakeIdentifier(g_TableName);
+
+	u32 total = 0;
+	bool bSucceed = Export(total);
+	return cli.Exit(bSucceed, total);
+}
